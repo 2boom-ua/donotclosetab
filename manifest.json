@@ -1,0 +1,12 @@
+{
+    "manifest_version": 3,
+    "name": "Don't Close Last Tab",
+    "version": "1.0",
+    "permissions": ["tabs", "tabGroups"],
+    "background": {
+        "service_worker": "background.js"
+    },
+    "icons": {
+        "128": "icon_128.png"
+    }
+}
