@@ -16,41 +16,54 @@ var creating = {};
 var collapsedGroups = new Set();
 
 function initCollapsedGroups(callback) {
+    console.log("[initCollapsedGroups] Started");
     if (typeof chrome.tabGroups === 'undefined' || !chrome.tabGroups.query) {
+        console.log("[initCollapsedGroups] tabGroups API not available");
         if (callback) callback();
         return;
     }
 
     chrome.tabGroups.query({}, function(groups) {
         if (chrome.runtime.lastError) {
-            console.log("Error querying tab groups:", chrome.runtime.lastError.message);
+            console.log("[initCollapsedGroups] Error querying tab groups:", chrome.runtime.lastError.message);
             if (callback) callback();
             return;
         }
 
+        console.log("[initCollapsedGroups] Found", groups.length, "groups");
         collapsedGroups.clear();
         for (var i = 0; i < groups.length; i++) {
             if (groups[i].collapsed) {
                 collapsedGroups.add(groups[i].id);
+                console.log("[initCollapsedGroups] Added collapsed group:", groups[i].id);
             }
         }
+        console.log("[initCollapsedGroups] Total collapsed groups:", collapsedGroups.size);
 
         if (callback) callback();
     });
 }
 
 function ensureNewTab(windowId) {
+    console.log("[ensureNewTab] Called for windowId:", windowId);
+    console.log("[ensureNewTab] creating[windowId]:", creating[windowId]);
+
     if (creating[windowId]) {
+        console.log("[ensureNewTab] Already creating for windowId:", windowId, "- skipping");
         return;
     }
 
     chrome.windows.get(windowId, { populate: true }, function(window) {
+        console.log("[ensureNewTab] Got window data for windowId:", windowId);
+        console.log("[ensureNewTab] Window has", window.tabs.length, "tabs total");
+
         if (chrome.runtime.lastError) {
-            console.log("Window not found, skipping:", windowId);
+            console.log("[ensureNewTab] Window not found, skipping:", windowId);
             return;
         }
 
         if (creating[windowId]) {
+            console.log("[ensureNewTab] creating[windowId] set during async call, skipping for windowId:", windowId);
             return;
         }
 
@@ -58,14 +71,30 @@ function ensureNewTab(windowId) {
             return !tab.pinned && !collapsedGroups.has(tab.groupId);
         });
 
+        console.log("[ensureNewTab] normalTabs count:", normalTabs.length);
+        console.log("[ensureNewTab] current collapsedGroups:", Array.from(collapsedGroups));
+
+        for (var i = 0; i < normalTabs.length; i++) {
+            console.log("[ensureNewTab] normalTab", i, "url:", normalTabs[i].url, "groupId:", normalTabs[i].groupId);
+        }
+
         var pinnedTabExists = window.tabs.some(function(tab) {
             return tab.pinned;
         });
 
+        console.log("[ensureNewTab] pinnedTabExists:", pinnedTabExists);
+
         if (normalTabs.length === 1) {
             var lastTab = normalTabs[0];
+            console.log("[ensureNewTab] normalTabs.length === 1, lastTab.url:", lastTab.url);
 
-            if (lastTab.url && !NEW_TAB_URLS.has(lastTab.url) && !pinnedTabExists) {
+            var hasCollapsedGroupInWindow = window.tabs.some(function(tab) {
+                return collapsedGroups.has(tab.groupId);
+            });
+            console.log("[ensureNewTab] hasCollapsedGroupInWindow:", hasCollapsedGroupInWindow);
+
+            if (!pinnedTabExists && !hasCollapsedGroupInWindow) {
+                console.log("[ensureNewTab] Creating PINNED new tab for windowId:", windowId);
                 creating[windowId] = true;
                 chrome.tabs.create({
                     windowId: windowId,
@@ -74,17 +103,24 @@ function ensureNewTab(windowId) {
                     active: false
                 }, function() {
                     if (chrome.runtime.lastError) {
-                        console.log("Error creating pinned new tab:", chrome.runtime.lastError.message);
+                        console.log("[ensureNewTab] Error creating pinned new tab:", chrome.runtime.lastError.message);
                     }
                     delete creating[windowId];
+                    console.log("[ensureNewTab] PINNED creation complete, deleted creating for windowId:", windowId);
                 });
+            } else {
+                console.log("[ensureNewTab] NOT creating pinned tab - conditions not met");
             }
         } else if (normalTabs.length === 0) {
+            console.log("[ensureNewTab] normalTabs.length === 0");
             var hasCollapsedGroupInWindow = window.tabs.some(function(tab) {
                 return collapsedGroups.has(tab.groupId);
             });
 
+            console.log("[ensureNewTab] hasCollapsedGroupInWindow:", hasCollapsedGroupInWindow);
+
             if (!hasCollapsedGroupInWindow) {
+                console.log("[ensureNewTab] Creating UNPINNED new tab for windowId:", windowId);
                 creating[windowId] = true;
                 chrome.tabs.create({
                     windowId: windowId,
@@ -93,19 +129,27 @@ function ensureNewTab(windowId) {
                     active: true
                 }, function() {
                     if (chrome.runtime.lastError) {
-                        console.log("Error creating new tab:", chrome.runtime.lastError.message);
+                        console.log("[ensureNewTab] Error creating new tab:", chrome.runtime.lastError.message);
                     }
                     delete creating[windowId];
+                    console.log("[ensureNewTab] UNPINNED creation complete, deleted creating for windowId:", windowId);
                 });
+            } else {
+                console.log("[ensureNewTab] NOT creating unpinned tab - has collapsed group in window");
             }
+        } else {
+            console.log("[ensureNewTab] normalTabs.length:", normalTabs.length, "- no action needed");
         }
     });
 }
 
 function checkAllWindows() {
+    console.log("[checkAllWindows] Started");
     initCollapsedGroups(function() {
         chrome.windows.getAll({ populate: true }, function(windows) {
+            console.log("[checkAllWindows] Found", windows.length, "windows");
             for (var i = 0; i < windows.length; i++) {
+                console.log("[checkAllWindows] Calling ensureNewTab for window:", windows[i].id);
                 ensureNewTab(windows[i].id);
             }
         });
@@ -113,72 +157,103 @@ function checkAllWindows() {
 }
 
 setTimeout(function() {
+    console.log("[setTimeout] Initial check after 1 second");
     checkAllWindows();
 }, 1000);
 
 chrome.runtime.onStartup.addListener(function() {
+    console.log("[onStartup] Event fired");
     setTimeout(function() {
+        console.log("[onStartup] Checking all windows after startup");
         checkAllWindows();
     }, 1000);
 });
 
 chrome.runtime.onInstalled.addListener(function() {
+    console.log("[onInstalled] Event fired");
     setTimeout(function() {
+        console.log("[onInstalled] Checking all windows after install");
         checkAllWindows();
     }, 1000);
 });
 
 chrome.windows.onCreated.addListener(function(window) {
+    console.log("[onCreated] Window created, id:", window.id);
     ensureNewTab(window.id);
 });
 
 chrome.tabs.onRemoved.addListener(function(tabId, removeInfo) {
+    console.log("[onRemoved] Tab removed, tabId:", tabId, "windowId:", removeInfo.windowId, "isWindowClosing:", removeInfo.isWindowClosing);
     if (removeInfo.isWindowClosing) {
+        console.log("[onRemoved] Window is closing, skipping");
         return;
     }
     setTimeout(function() {
-        ensureNewTab(removeInfo.windowId);
+        chrome.windows.get(removeInfo.windowId, function(window) {
+            if (chrome.runtime.lastError) {
+                console.log("[onRemoved] Window already closed, skipping for windowId:", removeInfo.windowId);
+                return;
+            }
+            console.log("[onRemoved] Delayed ensureNewTab for windowId:", removeInfo.windowId);
+            ensureNewTab(removeInfo.windowId);
+        });
     }, 300);
 });
 
 function checkWindowAfterDelay(windowId, context) {
+    console.log("[checkWindowAfterDelay] Called for windowId:", windowId, "context:", context);
     setTimeout(function() {
         chrome.windows.get(windowId, function(window) {
             if (chrome.runtime.lastError) {
-                console.log("Window already closed, skipping", context, "for windowId:", windowId);
+                console.log("[checkWindowAfterDelay] Window already closed, skipping", context, "for windowId:", windowId);
                 return;
             }
+            if (!window || !window.tabs) {
+                console.log("[checkWindowAfterDelay] Window or tabs undefined, skipping for windowId:", windowId);
+                return;
+            }
+            console.log("[checkWindowAfterDelay] Delayed ensureNewTab for windowId:", windowId, "context:", context);
             ensureNewTab(windowId);
         });
     }, 300);
 }
 
 chrome.tabs.onDetached.addListener(function(tabId, detachInfo) {
+    console.log("[onDetached] Tab detached, tabId:", tabId, "oldWindowId:", detachInfo.oldWindowId);
     checkWindowAfterDelay(detachInfo.oldWindowId, "onDetached");
 });
 
 chrome.tabs.onAttached.addListener(function(tabId, attachInfo) {
+    console.log("[onAttached] Tab attached, tabId:", tabId, "newWindowId:", attachInfo.newWindowId);
     checkWindowAfterDelay(attachInfo.newWindowId, "onAttached");
 });
 
 chrome.windows.onRemoved.addListener(function(windowId) {
+    console.log("[onRemoved] Window removed, windowId:", windowId, "deleting creating[windowId]");
     delete creating[windowId];
 });
 
 chrome.tabGroups.onCreated.addListener(function(group) {
+    console.log("[tabGroups.onCreated] Group created, id:", group.id, "collapsed:", group.collapsed);
     if (group.collapsed) {
         collapsedGroups.add(group.id);
+        console.log("[tabGroups.onCreated] Added group to collapsedGroups:", group.id);
     }
 });
 
 chrome.tabGroups.onUpdated.addListener(function(group) {
+    console.log("[tabGroups.onUpdated] Group updated, id:", group.id, "collapsed:", group.collapsed);
     if (group.collapsed) {
         collapsedGroups.add(group.id);
+        console.log("[tabGroups.onUpdated] Added group to collapsedGroups:", group.id);
     } else {
         collapsedGroups.delete(group.id);
+        console.log("[tabGroups.onUpdated] Removed group from collapsedGroups:", group.id);
     }
 });
 
 chrome.tabGroups.onRemoved.addListener(function(group) {
+    console.log("[tabGroups.onRemoved] Group removed, id:", group.id);
     collapsedGroups.delete(group.id);
+    console.log("[tabGroups.onRemoved] Removed group from collapsedGroups:", group.id);
 });
