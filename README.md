@@ -15,9 +15,9 @@ Supports both **Google Chrome** and **Microsoft Edge**.
 * Prevents closing the last tab in a browser window.
 * Automatically creates a pinned **New Tab** when only one regular tab remains.
 * Creates a new active tab if no regular tabs are left.
-* Respects collapsed tab groups (they are not treated as regular visible tabs).
+* Respects collapsed tab groups (when supported).
 * Handles multiple browser windows independently.
-* Works with tab moving between windows.
+* Works with tabs moved between browser windows.
 * Lightweight background service with minimal permissions.
 
 ## Permissions
@@ -32,28 +32,46 @@ Supports both **Google Chrome** and **Microsoft Edge**.
 * Google Chrome
 * Microsoft Edge
 
+## Installation
+
+### Chrome Web Store / Microsoft Edge Add-ons
+
+Comming soon.
+
+### Manual Installation (Developer Mode)
+
+1. Download or clone this repository.
+2. Open your browser's Extensions page.
+3. Enable **Developer mode**.
+4. Select **Load unpacked**.
+5. Choose the extension folder.
+
 ## How It Works
 
-The extension monitors tab events such as:
+The extension monitors browser events such as:
 
+* Browser startup
+* Creating browser windows
 * Closing tabs
 * Moving tabs between windows
-* Creating browser windows
-* Browser startup
+* Tab group changes
 
-When necessary, it automatically creates a **New Tab** to ensure that a browser window never becomes empty.
+When necessary, it automatically creates a **New Tab** so that a browser window never becomes empty.
 
-Collapsed tab groups are detected through the Tab Groups API and are excluded from the "last visible tab" calculation.
+Collapsed tab groups are excluded from the "last visible tab" calculation, preventing unnecessary tabs from being created.
 
 ## Privacy
 
 This extension:
 
-* does **not** collect any personal information;
-* does **not** send data anywhere;
-* does **not** use remote servers;
-* works entirely locally in your browser.
+* Does **not** collect personal information.
+* Does **not** transmit data over the network.
+* Does **not** use external services.
+* Runs entirely locally in your browser.
 
 ## License
+
+This extention is licensed under the GPLv2 or later.
+
 
 
