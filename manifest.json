@@ -1,6 +1,7 @@
 {
     "manifest_version": 3,
     "name": "Don't Close Last Tab",
+    "description": "Keeps at least one tab open in every browser window.",
     "version": "1.0",
     "permissions": ["tabs", "tabGroups"],
     "background": {
