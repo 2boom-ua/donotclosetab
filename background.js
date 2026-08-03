@@ -44,6 +44,45 @@ function initCollapsedGroups(callback) {
     });
 }
 
+function deduplicatePinnedTabs(windowId) {
+    console.log("[deduplicatePinnedTabs] Called for windowId:", windowId);
+    chrome.windows.get(windowId, { populate: true }, function(window) {
+        if (chrome.runtime.lastError) {
+            console.log("[deduplicatePinnedTabs] Window not found, skipping:", windowId);
+            return;
+        }
+
+        var pinnedTabs = window.tabs.filter(function(tab) {
+            return tab.pinned;
+        });
+
+        console.log("[deduplicatePinnedTabs] Found", pinnedTabs.length, "pinned tabs in window:", windowId);
+
+        var seenUrls = {};
+        var tabsToRemove = [];
+
+        for (var i = 0; i < pinnedTabs.length; i++) {
+            var tab = pinnedTabs[i];
+            var url = tab.url || "";
+            if (seenUrls[url]) {
+                tabsToRemove.push(tab.id);
+                console.log("[deduplicatePinnedTabs] Marked duplicate pinned tab for removal:", tab.id, url);
+            } else {
+                seenUrls[url] = true;
+            }
+        }
+
+        if (tabsToRemove.length > 0) {
+            console.log("[deduplicatePinnedTabs] Removing", tabsToRemove.length, "duplicate pinned tabs");
+            chrome.tabs.remove(tabsToRemove, function() {
+                if (chrome.runtime.lastError) {
+                    console.log("[deduplicatePinnedTabs] Error removing tabs:", chrome.runtime.lastError.message);
+                }
+            });
+        }
+    });
+}
+
 function ensureNewTab(windowId) {
     console.log("[ensureNewTab] Called for windowId:", windowId);
     console.log("[ensureNewTab] creating[windowId]:", creating[windowId]);
@@ -149,6 +188,8 @@ function checkAllWindows() {
         chrome.windows.getAll({ populate: true }, function(windows) {
             console.log("[checkAllWindows] Found", windows.length, "windows");
             for (var i = 0; i < windows.length; i++) {
+                console.log("[checkAllWindows] Calling deduplicatePinnedTabs for window:", windows[i].id);
+                deduplicatePinnedTabs(windows[i].id);
                 console.log("[checkAllWindows] Calling ensureNewTab for window:", windows[i].id);
                 ensureNewTab(windows[i].id);
             }
@@ -179,6 +220,7 @@ chrome.runtime.onInstalled.addListener(function() {
 
 chrome.windows.onCreated.addListener(function(window) {
     console.log("[onCreated] Window created, id:", window.id);
+    deduplicatePinnedTabs(window.id);
     ensureNewTab(window.id);
 });
 
