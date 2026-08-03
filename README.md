@@ -3,6 +3,8 @@
 </div>
 
 # Don't Close Last Tab
+[![License](https://img.shields.io/badge/license-GPLv2-red.svg)](https://www.gnu.org/licenses/gpl-2.0.html)
+![Version](https://img.shields.io/badge/version-1.0-green.svg)
 
 Prevent accidentally closing the last tab in a browser window.
 
