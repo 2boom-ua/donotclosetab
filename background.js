@@ -134,6 +134,7 @@ function ensureNewTab(windowId) {
 
             if (!pinnedTabExists && !hasCollapsedGroupInWindow) {
                 console.log("[ensureNewTab] Creating PINNED new tab for windowId:", windowId);
+                console.trace();
                 creating[windowId] = true;
                 chrome.tabs.create({
                     windowId: windowId,
