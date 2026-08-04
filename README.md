@@ -10,8 +10,6 @@ Prevent accidentally closing the last tab in a browser window.
 
 When only one regular (unpinned) tab remains, the extension automatically creates a pinned **New Tab**. If all regular tabs are closed, it creates a new active tab to keep the window open.
 
-Supports both **Google Chrome** and **Microsoft Edge**.
-
 ## Features
 
 * Prevents closing the last tab in a browser window.
@@ -33,6 +31,7 @@ Supports both **Google Chrome** and **Microsoft Edge**.
 
 * Google Chrome
 * Microsoft Edge
+* Brave
 
 ## Installation
 
