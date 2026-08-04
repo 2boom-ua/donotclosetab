@@ -35,8 +35,7 @@ When only one regular (unpinned) tab remains, the extension automatically create
 
 ## Installation
 
-### Chrome Web Store / Microsoft Edge Add-ons
-
+### Chrome Web Store
 Comming soon.
 
 ### Manual Installation (Developer Mode)
