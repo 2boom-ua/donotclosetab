@@ -13,7 +13,7 @@ var NEW_TAB_URLS = new Set([
 
 var creating = {};
 
-var collapsedGroups = new Set();
+
 
 // Intercept tab update to detect pinned status changes
 var originalTabsUpdate = chrome.tabs.update;
@@ -26,18 +26,21 @@ chrome.tabs.update = function(tabId, updateProperties, callback) {
     return originalTabsUpdate.call(chrome.tabs, tabId, updateProperties, callback);
 };
 
-// Monitor pinned tabs count every 5 seconds
-setInterval(function() {
-    chrome.windows.getAll({ populate: true }, function(windows) {
-        windows.forEach(function(w) {
-            var pinned = w.tabs.filter(t => t.pinned);
-            if (pinned.length > 1) {
-                console.log("[MONITOR] Window", w.id, "has", pinned.length, "pinned tabs:", pinned.map(t => ({id: t.id, url: t.url})));
-                console.trace();
-            }
-        });
-    });
-}, 5000);
+var collapsedGroups = new Set();
+
+// Monitor pinned tabs count every 5 seconds and remove duplicates
+//setInterval(function() {
+//    chrome.windows.getAll({ populate: true }, function(windows) {
+//        windows.forEach(function(w) {
+//            var pinned = w.tabs.filter(t => t.pinned);
+//            if (pinned.length > 1) {
+//                console.log("[MONITOR] Window", w.id, "has", pinned.length, "pinned tabs:", pinned.map(t => ({id: t.id, url: t.url})));
+//                console.trace();
+//                deduplicatePinnedTabs(w.id);
+//            }
+//        });
+//    });
+//}, 5000);
 
 function initCollapsedGroups(callback) {
     console.log("[initCollapsedGroups] Started");
@@ -108,11 +111,20 @@ function deduplicatePinnedTabs(windowId) {
         if (otherPinned.length > 0) {
             console.log("[deduplicatePinnedTabs] ABOUT TO REMOVE tabs:", JSON.stringify(otherPinned));
             console.log("[deduplicatePinnedTabs] Removing", otherPinned.length, "extra pinned tabs");
-            chrome.tabs.remove(otherPinned, function() {
-                if (chrome.runtime.lastError) {
-                    console.log("[deduplicatePinnedTabs] Error removing tabs:", chrome.runtime.lastError.message);
-                }
-            });
+            for (var i = 0; i < otherPinned.length; i++) {
+                var tabId = otherPinned[i];
+                chrome.tabs.get(tabId, function(tab) {
+                    if (chrome.runtime.lastError) {
+                        console.log("[deduplicatePinnedTabs] Tab already gone, skipping:", tabId);
+                        return;
+                    }
+                    chrome.tabs.remove(tabId, function() {
+                        if (chrome.runtime.lastError) {
+                            console.log("[deduplicatePinnedTabs] Error removing tab:", chrome.runtime.lastError.message);
+                        }
+                    });
+                });
+            }
         }
     });
 }
@@ -132,6 +144,12 @@ function ensureNewTab(windowId) {
 
         if (chrome.runtime.lastError) {
             console.log("[ensureNewTab] Window not found, skipping:", windowId);
+            return;
+        }
+
+        // Skip popup/panel windows (e.g., Bitwarden passkey, extension popups)
+        if (window.type === 'popup' || window.type === 'panel') {
+            console.log("[ensureNewTab] Skipping popup/panel window:", windowId, "type:", window.type);
             return;
         }
 
@@ -177,12 +195,28 @@ function ensureNewTab(windowId) {
                     url: "chrome://newtab/",
                     pinned: true,
                     active: false
-                }, function() {
+                }, function(createdTab) {
                     if (chrome.runtime.lastError) {
                         console.log("[ensureNewTab] Error creating pinned new tab:", chrome.runtime.lastError.message);
+                        delete creating[windowId];
+                        return;
                     }
-                    delete creating[windowId];
-                    console.log("[ensureNewTab] PINNED creation complete, deleted creating for windowId:", windowId);
+
+                    chrome.windows.get(windowId, { populate: true }, function(window) {
+                        if (chrome.runtime.lastError) {
+                            delete creating[windowId];
+                            return;
+                        }
+                        var pinnedTabs = window.tabs.filter(function(tab) {
+                            return tab.pinned;
+                        });
+                        if (pinnedTabs.length > 1) {
+                            console.log("[ensureNewTab] More than 1 pinned tab after creation, removing created tab:", createdTab.id);
+                            chrome.tabs.remove(createdTab.id);
+                        }
+                        delete creating[windowId];
+                        console.log("[ensureNewTab] PINNED creation complete, deleted creating for windowId:", windowId);
+                    });
                 });
             } else {
                 console.log("[ensureNewTab] NOT creating pinned tab - conditions not met");
@@ -204,12 +238,28 @@ function ensureNewTab(windowId) {
                     url: "chrome://newtab/",
                     pinned: false,
                     active: true
-                }, function() {
+                }, function(createdTab) {
                     if (chrome.runtime.lastError) {
                         console.log("[ensureNewTab] Error creating new tab:", chrome.runtime.lastError.message);
+                        delete creating[windowId];
+                        return;
                     }
-                    delete creating[windowId];
-                    console.log("[ensureNewTab] UNPINNED creation complete, deleted creating for windowId:", windowId);
+
+                    chrome.windows.get(windowId, { populate: true }, function(window) {
+                        if (chrome.runtime.lastError) {
+                            delete creating[windowId];
+                            return;
+                        }
+                        var pinnedTabs = window.tabs.filter(function(tab) {
+                            return tab.pinned;
+                        });
+                        if (pinnedTabs.length > 1) {
+                            console.log("[ensureNewTab] More than 1 pinned tab after creation, removing created tab:", createdTab.id);
+                            chrome.tabs.remove(createdTab.id);
+                        }
+                        delete creating[windowId];
+                        console.log("[ensureNewTab] UNPINNED creation complete, deleted creating for windowId:", windowId);
+                    });
                 });
             } else {
                 console.log("[ensureNewTab] NOT creating unpinned tab - has collapsed group in window");
@@ -318,6 +368,13 @@ chrome.tabs.onAttached.addListener(function(tabId, attachInfo) {
     checkWindowAfterDelay(attachInfo.newWindowId, "onAttached");
 });
 
+chrome.tabs.onCreated.addListener(function(tab) {
+    if (tab.pinned) {
+        console.log("[tabs.onCreated] New pinned tab detected, windowId:", tab.windowId, "tabId:", tab.id, "url:", tab.url);
+        deduplicatePinnedTabs(tab.windowId);
+    }
+});
+
 chrome.windows.onRemoved.addListener(function(windowId) {
     console.log("[onRemoved] Window removed, windowId:", windowId, "deleting creating[windowId]");
     console.log("[onRemoved] Current creating state:", JSON.stringify(creating));
@@ -348,3 +405,14 @@ chrome.tabGroups.onRemoved.addListener(function(group) {
     collapsedGroups.delete(group.id);
     console.log("[tabGroups.onRemoved] Removed group from collapsedGroups:", group.id);
 });
+
+if (chrome.sessions && chrome.sessions.onRestored) {
+    chrome.sessions.onRestored.addListener(function() {
+        console.log("[sessions.onRestored] Session restored, running deduplicate on all windows");
+        chrome.windows.getAll({ populate: true }, function(windows) {
+            windows.forEach(function(w) {
+                deduplicatePinnedTabs(w.id);
+            });
+        });
+    });
+}
