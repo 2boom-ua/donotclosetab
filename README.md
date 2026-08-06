@@ -26,6 +26,7 @@ When only one regular (unpinned) tab remains, the extension automatically create
 | ----------- | --------------------------------------------- |
 | `tabs`      | Monitor and create browser tabs.              |
 | `tabGroups` | Detect collapsed tab groups (when supported). |
+| `sessions`  |Detect session restore to run deduplication.   |
 
 ## Browser Support
 
