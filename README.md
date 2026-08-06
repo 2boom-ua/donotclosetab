@@ -31,7 +31,6 @@ When only one regular (unpinned) tab remains, the extension automatically create
 
 * Google Chrome
 * Microsoft Edge
-* Brave
 
 ## Installation
 
