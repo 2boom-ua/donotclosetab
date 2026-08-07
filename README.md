@@ -35,8 +35,9 @@ When only one regular (unpinned) tab remains, the extension automatically create
 
 ## Installation
 
-### Chrome Web Store
-Comming soon.
+### From Chrome Web Store or Edge Add-ons
+[![Available in Microsoft Edge Add-ons](https://img.shields.io/badge/Microsoft%20Edge%20Add--ons-Install-0078D7?logo=microsoftedge&logoColor=white)](https://microsoftedge.microsoft.com/addons/detail/dont-close-last-tab/kedmmmmhjecagdmaifllmicianbkehfd)
+
 
 ### Manual Installation (Developer Mode)
 
