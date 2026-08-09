@@ -3,6 +3,7 @@
     "name": "Don't Close Last Tab",
     "description": "Keeps at least one tab open in every browser window.",
     "version": "1.1",
+    "author": "(c) 2boom 2026",
     "permissions": ["tabs", "tabGroups"],
     "background": {
         "service_worker": "background.js"
