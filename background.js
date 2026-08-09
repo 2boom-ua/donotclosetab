@@ -1,3 +1,5 @@
+// background.js
+
 // Don't Close Last Tab - Chrome/Edge Extension
 // Copyright 2boom, 2026
 
@@ -119,9 +121,15 @@ function ensureNewTab(windowId) {
 
             if (!pinnedTabExists && !hasCollapsedGroupInWindow) {
                 creating[windowId] = true;
+                
+                var newTabUrl = location.protocol === 'chrome-extension:' &&
+                                navigator.userAgent.includes('Edg/')
+                    ? 'edge://newtab/'
+                    : 'chrome://newtab/';
+                
                 chrome.tabs.create({
                     windowId: windowId,
-                    url: "chrome://newtab/",
+                    url: newTabUrl,
                     pinned: true,
                     active: false
                 }, function(createdTab) {
@@ -152,9 +160,15 @@ function ensureNewTab(windowId) {
 
             if (!hasCollapsedGroupInWindow) {
                 creating[windowId] = true;
+                
+                var newTabUrl = location.protocol === 'chrome-extension:' &&
+                                navigator.userAgent.includes('Edg/')
+                    ? 'edge://newtab/'
+                    : 'chrome://newtab/';
+                
                 chrome.tabs.create({
                     windowId: windowId,
-                    url: "chrome://newtab/",
+                    url: newTabUrl,
                     pinned: false,
                     active: true
                 }, function(createdTab) {
