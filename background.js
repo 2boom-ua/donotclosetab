@@ -15,6 +15,10 @@ var creating = {};
 
 var collapsedGroups = new Set();
 
+var collapsedGroupsReady = false;
+
+var loadingCallbacks = null;
+
 function initCollapsedGroups(callback) {
     if (typeof chrome.tabGroups === 'undefined' || !chrome.tabGroups.query) {
         if (callback) callback();
@@ -34,6 +38,66 @@ function initCollapsedGroups(callback) {
             }
         }
 
+        saveCollapsedGroups(function() {
+            collapsedGroupsReady = true;
+            if (callback) callback();
+        });
+    });
+}
+
+function loadCollapsedGroups(callback) {
+    if (typeof chrome.storage === 'undefined' || !chrome.storage.session) {
+        if (callback) callback();
+        return;
+    }
+
+    chrome.storage.session.get(['collapsedGroups'], function(result) {
+        if (chrome.runtime.lastError) {
+            if (callback) callback();
+            return;
+        }
+
+        collapsedGroups.clear();
+        if (result.collapsedGroups && Array.isArray(result.collapsedGroups)) {
+            for (var i = 0; i < result.collapsedGroups.length; i++) {
+                collapsedGroups.add(result.collapsedGroups[i]);
+            }
+        }
+
+        collapsedGroupsReady = true;
+        if (callback) callback();
+    });
+}
+
+function ensureCollapsedGroupsReady(callback, forceLive) {
+    if (collapsedGroupsReady && !forceLive) {
+        if (callback) callback();
+        return;
+    }
+    if (loadingCallbacks) {
+        loadingCallbacks.push(callback);
+        return;
+    }
+    loadingCallbacks = [callback];
+    var loader = forceLive ? initCollapsedGroups : loadCollapsedGroups;
+    loader(function() {
+        var callbacks = loadingCallbacks;
+        loadingCallbacks = null;
+        callbacks.forEach(function(cb) { if (cb) cb(); });
+    });
+}
+
+function saveCollapsedGroups(callback) {
+    if (typeof chrome.storage === 'undefined' || !chrome.storage.session) {
+        if (callback) callback();
+        return;
+    }
+
+    var groupsArray = Array.from(collapsedGroups);
+    chrome.storage.session.set({ collapsedGroups: groupsArray }, function() {
+        if (chrome.runtime.lastError) {
+            // Silent fail
+        }
         if (callback) callback();
     });
 }
@@ -63,23 +127,16 @@ function deduplicatePinnedTabs(windowId) {
                 } else {
                     otherPinned.push(tab.id);
                 }
-            } else {
-                otherPinned.push(tab.id);
             }
+            // FIX: non-newtab pinned tabs are ignored completely
         }
 
         if (otherPinned.length > 0) {
-            for (var i = 0; i < otherPinned.length; i++) {
-                var tabId = otherPinned[i];
-                chrome.tabs.get(tabId, function(tab) {
+            for (let tabId of otherPinned) {
+                chrome.tabs.remove(tabId, function() {
                     if (chrome.runtime.lastError) {
-                        return;
+                        // Silent fail
                     }
-                    chrome.tabs.remove(tabId, function() {
-                        if (chrome.runtime.lastError) {
-                            // Silent fail
-                        }
-                    });
                 });
             }
         }
@@ -197,14 +254,14 @@ function ensureNewTab(windowId) {
 }
 
 function checkAllWindows() {
-    initCollapsedGroups(function() {
+    ensureCollapsedGroupsReady(function() {
         chrome.windows.getAll({ populate: true }, function(windows) {
             for (var i = 0; i < windows.length; i++) {
                 deduplicatePinnedTabs(windows[i].id);
                 ensureNewTab(windows[i].id);
             }
         });
-    });
+    }, true);
 }
 
 setTimeout(function() {
@@ -225,7 +282,9 @@ chrome.runtime.onInstalled.addListener(function() {
 
 chrome.windows.onCreated.addListener(function(window) {
     deduplicatePinnedTabs(window.id);
-    ensureNewTab(window.id);
+    ensureCollapsedGroupsReady(function() {
+        ensureNewTab(window.id);
+    });
 });
 
 chrome.tabs.onRemoved.addListener(function(tabId, removeInfo) {
@@ -237,12 +296,14 @@ chrome.tabs.onRemoved.addListener(function(tabId, removeInfo) {
             if (chrome.runtime.lastError) {
                 return;
             }
-            ensureNewTab(removeInfo.windowId);
+            ensureCollapsedGroupsReady(function() {
+                ensureNewTab(removeInfo.windowId);
+            });
         });
     }, 300);
 });
 
-function checkWindowAfterDelay(windowId, context) {
+function checkWindowAfterDelay(windowId) {
     setTimeout(function() {
         chrome.windows.get(windowId, function(window) {
             if (chrome.runtime.lastError) {
@@ -251,17 +312,19 @@ function checkWindowAfterDelay(windowId, context) {
             if (!window || !window.tabs) {
                 return;
             }
-            ensureNewTab(windowId);
+            ensureCollapsedGroupsReady(function() {
+                ensureNewTab(windowId);
+            });
         });
     }, 300);
 }
 
 chrome.tabs.onDetached.addListener(function(tabId, detachInfo) {
-    checkWindowAfterDelay(detachInfo.oldWindowId, "onDetached");
+    checkWindowAfterDelay(detachInfo.oldWindowId);
 });
 
 chrome.tabs.onAttached.addListener(function(tabId, attachInfo) {
-    checkWindowAfterDelay(attachInfo.newWindowId, "onAttached");
+    checkWindowAfterDelay(attachInfo.newWindowId);
 });
 
 chrome.tabs.onCreated.addListener(function(tab) {
@@ -275,21 +338,30 @@ chrome.windows.onRemoved.addListener(function(windowId) {
 });
 
 chrome.tabGroups.onCreated.addListener(function(group) {
-    if (group.collapsed) {
-        collapsedGroups.add(group.id);
-    }
+    ensureCollapsedGroupsReady(function() {
+        if (group.collapsed) {
+            collapsedGroups.add(group.id);
+            saveCollapsedGroups();
+        }
+    });
 });
 
 chrome.tabGroups.onUpdated.addListener(function(group) {
-    if (group.collapsed) {
-        collapsedGroups.add(group.id);
-    } else {
-        collapsedGroups.delete(group.id);
-    }
+    ensureCollapsedGroupsReady(function() {
+        if (group.collapsed) {
+            collapsedGroups.add(group.id);
+        } else {
+            collapsedGroups.delete(group.id);
+        }
+        saveCollapsedGroups();
+    });
 });
 
 chrome.tabGroups.onRemoved.addListener(function(group) {
-    collapsedGroups.delete(group.id);
+    ensureCollapsedGroupsReady(function() {
+        collapsedGroups.delete(group.id);
+        saveCollapsedGroups();
+    });
 });
 
 if (chrome.sessions && chrome.sessions.onRestored) {

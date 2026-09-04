@@ -2,9 +2,9 @@
     "manifest_version": 3,
     "name": "Don't Close Last Tab",
     "description": "Keeps at least one tab open in every browser window.",
-    "version": "1.1",
+    "version": "1.2",
     "author": "(c) 2boom 2026",
-    "permissions": ["tabs", "tabGroups"],
+    "permissions": ["tabs", "tabGroups", "sessions", "storage"],
     "background": {
         "service_worker": "background.js"
     },
