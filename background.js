@@ -117,7 +117,7 @@ function deduplicatePinnedTabs(windowId) {
         }
 
         var newTabPinned = null;
-        var otherPinned = [];
+        var tabsToRemove = [];
 
         for (var i = 0; i < pinnedTabs.length; i++) {
             var tab = pinnedTabs[i];
@@ -125,14 +125,21 @@ function deduplicatePinnedTabs(windowId) {
                 if (newTabPinned === null) {
                     newTabPinned = tab;
                 } else {
-                    otherPinned.push(tab.id);
+                    tabsToRemove.push(tab.id);
                 }
+            } else {
+                tabsToRemove.push(tab.id);
             }
-            // FIX: non-newtab pinned tabs are ignored completely
         }
 
-        if (otherPinned.length > 0) {
-            for (let tabId of otherPinned) {
+        // If there is no newtab among pinned tabs, keep all pinned tabs
+        if (newTabPinned === null) {
+            return;
+        }
+
+        // Remove all other pinned tabs (duplicate newtabs + any non-newtab)
+        if (tabsToRemove.length > 0) {
+            for (let tabId of tabsToRemove) {
                 chrome.tabs.remove(tabId, function() {
                     if (chrome.runtime.lastError) {
                         // Silent fail
