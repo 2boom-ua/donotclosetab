@@ -11,13 +11,19 @@ var NEW_TAB_URLS = new Set([
     'about:newtab'
 ]);
 
-var creating = {};
+var queues = {};
+var timers = {};
 
 var collapsedGroups = new Set();
 
 var collapsedGroupsReady = false;
 
 var loadingCallbacks = null;
+
+function isNewTab(tab) {
+    var url = tab.url || tab.pendingUrl || '';
+    return NEW_TAB_URLS.has(url) || /^[a-z-]+:\/\/(newtab|new-tab-page|startpage)/.test(url);
+}
 
 function initCollapsedGroups(callback) {
     if (typeof chrome.tabGroups === 'undefined' || !chrome.tabGroups.query) {
@@ -103,11 +109,7 @@ function saveCollapsedGroups(callback) {
 }
 
 function deduplicatePinnedTabs(windowId) {
-    chrome.windows.get(windowId, { populate: true }, function(window) {
-        if (chrome.runtime.lastError) {
-            return;
-        }
-
+    return chrome.windows.get(windowId, { populate: true }).then(function(window) {
         var pinnedTabs = window.tabs.filter(function(tab) {
             return tab.pinned;
         });
@@ -116,55 +118,76 @@ function deduplicatePinnedTabs(windowId) {
             return;
         }
 
-        var newTabPinned = null;
-        var tabsToRemove = [];
+        var newTabs = pinnedTabs.filter(isNewTab);
+        var others  = pinnedTabs.filter(function(t) { return !isNewTab(t); });
 
-        for (var i = 0; i < pinnedTabs.length; i++) {
-            var tab = pinnedTabs[i];
-            if (NEW_TAB_URLS.has(tab.url)) {
-                if (newTabPinned === null) {
-                    newTabPinned = tab;
-                } else {
-                    tabsToRemove.push(tab.id);
-                }
-            } else {
-                tabsToRemove.push(tab.id);
-            }
-        }
+        // If real pinned tabs exist, the newtab placeholder is not needed
+        // Otherwise keep one placeholder and drop the rest
+        var toRemove = others.length > 0 ? newTabs : newTabs.slice(1);
 
-        // If there is no newtab among pinned tabs, keep all pinned tabs
-        if (newTabPinned === null) {
-            return;
-        }
+        var chain = Promise.resolve();
+        toRemove.forEach(function(tab) {
+            chain = chain.then(function() {
+                return chrome.tabs.remove(tab.id);
+            }).catch(function() {});
+        });
+        return chain;
+    }).catch(function(e) { console.error('[dedupe] failed', e); });
+}
 
-        // Remove all other pinned tabs (duplicate newtabs + any non-newtab)
-        if (tabsToRemove.length > 0) {
-            for (let tabId of tabsToRemove) {
-                chrome.tabs.remove(tabId, function() {
-                    if (chrome.runtime.lastError) {
-                        // Silent fail
-                    }
-                });
-            }
-        }
+function enqueue(windowId, task) {
+    queues[windowId] = (queues[windowId] || Promise.resolve())
+        .then(task)
+        .catch(function(e) { console.error('[queue] task failed', e); });
+    return queues[windowId];
+}
+
+function replaceExtensionPinned(windowId) {
+    return chrome.windows.get(windowId, { populate: true }).then(function(window) {
+        if (window.type === 'popup' || window.type === 'panel') return;
+
+        var stale = window.tabs.filter(function(t) {
+            var url = t.url || t.pendingUrl || '';
+            return t.pinned && url.indexOf('chrome-extension://') === 0;
+        });
+
+        var chain = Promise.resolve();
+        stale.forEach(function(t) {
+            chain = chain.then(function() {
+                return createWithRetry({
+                    windowId: windowId,
+                    pinned: true,
+                    active: false
+                }, 3);
+            }).then(function() {
+                return chrome.tabs.remove(t.id);
+            }).catch(function(e) {
+                console.error('[replace] failed', e);
+            });
+        });
+        return chain;
+    }).catch(function(e) { console.error('[replace] failed', e); });
+}
+
+function createWithRetry(opts, tries) {
+    return chrome.tabs.create(opts).catch(function(e) {
+        console.warn('tabs.create failed', e);
+        if (tries <= 1) throw e;
+        return new Promise(function(r) { setTimeout(r, 400); })
+            .then(function() { return createWithRetry(opts, tries - 1); });
     });
 }
 
 function ensureNewTab(windowId) {
-    if (creating[windowId]) {
-        return;
-    }
+    clearTimeout(timers[windowId]);
+    timers[windowId] = setTimeout(function() {
+        enqueue(windowId, function() { return doEnsureNewTab(windowId); });
+    }, 300);
+}
 
-    chrome.windows.get(windowId, { populate: true }, function(window) {
-        if (chrome.runtime.lastError) {
-            return;
-        }
-
+function doEnsureNewTab(windowId) {
+    return chrome.windows.get(windowId, { populate: true }).then(function(window) {
         if (window.type === 'popup' || window.type === 'panel') {
-            return;
-        }
-
-        if (creating[windowId]) {
             return;
         }
 
@@ -176,119 +199,78 @@ function ensureNewTab(windowId) {
             return tab.pinned;
         });
 
-        if (normalTabs.length === 1) {
-            var lastTab = normalTabs[0];
+        var hasCollapsedGroupInWindow = window.tabs.some(function(tab) {
+            return collapsedGroups.has(tab.groupId);
+        });
 
-            var hasCollapsedGroupInWindow = window.tabs.some(function(tab) {
-                return collapsedGroups.has(tab.groupId);
+        var newTabUrl = location.protocol === 'chrome-extension:' &&
+                        navigator.userAgent.includes('Edg/')
+            ? 'edge://newtab/'
+            : 'chrome://newtab/';
+
+        if (normalTabs.length === 1 && !pinnedTabExists && !hasCollapsedGroupInWindow) {
+            return createWithRetry({
+                windowId: windowId,
+                pinned: true,
+                active: false
+            }, 3).then(function() {
+                return deduplicatePinnedTabs(windowId);
+            }).then(function() {
+                setTimeout(function() {
+                    enqueue(windowId, function() { return deduplicatePinnedTabs(windowId); });
+                }, 500);
             });
+        }
 
-            if (!pinnedTabExists && !hasCollapsedGroupInWindow) {
-                creating[windowId] = true;
-                
-                var newTabUrl = location.protocol === 'chrome-extension:' &&
-                                navigator.userAgent.includes('Edg/')
-                    ? 'edge://newtab/'
-                    : 'chrome://newtab/';
-                
-                chrome.tabs.create({
-                    windowId: windowId,
-                    url: newTabUrl,
-                    pinned: true,
-                    active: false
-                }, function(createdTab) {
-                    if (chrome.runtime.lastError) {
-                        delete creating[windowId];
-                        return;
-                    }
-
-                    chrome.windows.get(windowId, { populate: true }, function(window) {
-                        if (chrome.runtime.lastError) {
-                            delete creating[windowId];
-                            return;
-                        }
-                        var pinnedTabs = window.tabs.filter(function(tab) {
-                            return tab.pinned;
-                        });
-                        if (pinnedTabs.length > 1) {
-                            chrome.tabs.remove(createdTab.id);
-                        }
-                        delete creating[windowId];
-                    });
-                });
-            }
-        } else if (normalTabs.length === 0) {
-            var hasCollapsedGroupInWindow = window.tabs.some(function(tab) {
-                return collapsedGroups.has(tab.groupId);
+        if (normalTabs.length === 0 && !hasCollapsedGroupInWindow) {
+            return createWithRetry({
+                windowId: windowId,
+                pinned: false,
+                active: true
+            }, 3).then(function() {
+                return deduplicatePinnedTabs(windowId);
+            }).then(function() {
+                setTimeout(function() {
+                    enqueue(windowId, function() { return deduplicatePinnedTabs(windowId); });
+                }, 500);
             });
-
-            if (!hasCollapsedGroupInWindow) {
-                creating[windowId] = true;
-                
-                var newTabUrl = location.protocol === 'chrome-extension:' &&
-                                navigator.userAgent.includes('Edg/')
-                    ? 'edge://newtab/'
-                    : 'chrome://newtab/';
-                
-                chrome.tabs.create({
-                    windowId: windowId,
-                    url: newTabUrl,
-                    pinned: false,
-                    active: true
-                }, function(createdTab) {
-                    if (chrome.runtime.lastError) {
-                        delete creating[windowId];
-                        return;
-                    }
-
-                    chrome.windows.get(windowId, { populate: true }, function(window) {
-                        if (chrome.runtime.lastError) {
-                            delete creating[windowId];
-                            return;
-                        }
-                        var pinnedTabs = window.tabs.filter(function(tab) {
-                            return tab.pinned;
-                        });
-                        if (pinnedTabs.length > 1) {
-                            chrome.tabs.remove(createdTab.id);
-                        }
-                        delete creating[windowId];
-                    });
-                });
-            }
         }
     });
 }
 
-function checkAllWindows() {
+function checkAllWindows(replaceStale) {
     ensureCollapsedGroupsReady(function() {
         chrome.windows.getAll({ populate: true }, function(windows) {
             for (var i = 0; i < windows.length; i++) {
-                deduplicatePinnedTabs(windows[i].id);
-                ensureNewTab(windows[i].id);
+                (function(wId) {
+                    if (replaceStale) {
+                        enqueue(wId, function() { return replaceExtensionPinned(wId); });
+                    }
+                    enqueue(wId, function() { return deduplicatePinnedTabs(wId); });
+                    ensureNewTab(wId);
+                })(windows[i].id);
             }
         });
     }, true);
 }
 
-setTimeout(function() {
-    checkAllWindows();
-}, 1000);
-
-chrome.runtime.onStartup.addListener(function() {
-    setTimeout(function() {
-        checkAllWindows();
-    }, 1000);
+chrome.storage.session.get(['startupDone']).then(function(r) {
+    if (r.startupDone) return;
+    return chrome.storage.session.set({ startupDone: true }).then(function() {
+        setTimeout(function() {
+            checkAllWindows(true);
+        }, 2000);
+    });
 });
 
 chrome.runtime.onInstalled.addListener(function() {
     setTimeout(function() {
-        checkAllWindows();
+        checkAllWindows(true);
     }, 1000);
 });
 
 chrome.windows.onCreated.addListener(function(window) {
-    deduplicatePinnedTabs(window.id);
+    enqueue(window.id, function() { return deduplicatePinnedTabs(window.id); });
     ensureCollapsedGroupsReady(function() {
         ensureNewTab(window.id);
     });
@@ -298,50 +280,44 @@ chrome.tabs.onRemoved.addListener(function(tabId, removeInfo) {
     if (removeInfo.isWindowClosing) {
         return;
     }
-    setTimeout(function() {
-        chrome.windows.get(removeInfo.windowId, function(window) {
-            if (chrome.runtime.lastError) {
-                return;
-            }
-            ensureCollapsedGroupsReady(function() {
-                ensureNewTab(removeInfo.windowId);
-            });
-        });
-    }, 300);
+    ensureCollapsedGroupsReady(function() {
+        ensureNewTab(removeInfo.windowId);
+    });
 });
 
-function checkWindowAfterDelay(windowId) {
-    setTimeout(function() {
-        chrome.windows.get(windowId, function(window) {
-            if (chrome.runtime.lastError) {
-                return;
-            }
-            if (!window || !window.tabs) {
-                return;
-            }
-            ensureCollapsedGroupsReady(function() {
-                ensureNewTab(windowId);
-            });
-        });
-    }, 300);
+function checkWindow(windowId) {
+    ensureCollapsedGroupsReady(function() {
+        ensureNewTab(windowId);
+    });
 }
 
 chrome.tabs.onDetached.addListener(function(tabId, detachInfo) {
-    checkWindowAfterDelay(detachInfo.oldWindowId);
+    checkWindow(detachInfo.oldWindowId);
 });
 
 chrome.tabs.onAttached.addListener(function(tabId, attachInfo) {
-    checkWindowAfterDelay(attachInfo.newWindowId);
+    checkWindow(attachInfo.newWindowId);
 });
 
-chrome.tabs.onCreated.addListener(function(tab) {
-    if (tab.pinned) {
-        deduplicatePinnedTabs(tab.windowId);
+chrome.tabs.onUpdated.addListener(function(tabId, changeInfo, tab) {
+    if (!tab.pinned) return;
+    if (!changeInfo.url && changeInfo.status !== 'complete') return;
+    var url = tab.url || tab.pendingUrl || '';
+    if (url.indexOf('chrome-extension://') !== 0) return;
+    enqueue(tab.windowId, function() { return replaceExtensionPinned(tab.windowId); });
+});
+
+
+chrome.tabs.onUpdated.addListener(function(tabId, changeInfo, tab) {
+    if (changeInfo.pinned === true) {
+        enqueue(tab.windowId, function() { return deduplicatePinnedTabs(tab.windowId); });
     }
 });
 
 chrome.windows.onRemoved.addListener(function(windowId) {
-    delete creating[windowId];
+    delete queues[windowId];
+    clearTimeout(timers[windowId]);
+    delete timers[windowId];
 });
 
 chrome.tabGroups.onCreated.addListener(function(group) {
@@ -372,11 +348,7 @@ chrome.tabGroups.onRemoved.addListener(function(group) {
 });
 
 if (chrome.sessions && chrome.sessions.onRestored) {
-    chrome.sessions.onRestored.addListener(function() {
-        chrome.windows.getAll({ populate: true }, function(windows) {
-            windows.forEach(function(w) {
-                deduplicatePinnedTabs(w.id);
-            });
-        });
-    });
+chrome.sessions.onRestored.addListener(function() {
+    checkAllWindows(true);
+});
 }
