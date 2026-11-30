@@ -3,7 +3,7 @@
 </div>
 
 # Don't Close Last Tab
-![Version](https://img.shields.io/badge/version-1.3-green.svg)
+![Version](https://img.shields.io/badge/version-1.4-green.svg)
 
 Prevent accidentally closing the last tab in a browser window.
 
