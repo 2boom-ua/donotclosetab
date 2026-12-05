@@ -119,11 +119,10 @@ function deduplicatePinnedTabs(windowId) {
         }
 
         var newTabs = pinnedTabs.filter(isNewTab);
-        var others  = pinnedTabs.filter(function(t) { return !isNewTab(t); });
 
-        // If real pinned tabs exist, the newtab placeholder is not needed
-        // Otherwise keep one placeholder and drop the rest
-        var toRemove = others.length > 0 ? newTabs : newTabs.slice(1);
+        // Keep one newtab placeholder, remove only duplicate newtabs.
+        // Pinned user tabs are never touched.
+        var toRemove = newTabs.slice(1);
 
         var chain = Promise.resolve();
         toRemove.forEach(function(tab) {
