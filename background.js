@@ -109,6 +109,7 @@ function saveCollapsedGroups(callback) {
 }
 
 function deduplicatePinnedTabs(windowId) {
+    var removed = false;
     return chrome.windows.get(windowId, { populate: true }).then(function(window) {
         var pinnedTabs = window.tabs.filter(function(tab) {
             return tab.pinned;
@@ -125,12 +126,24 @@ function deduplicatePinnedTabs(windowId) {
         var toRemove = newTabs.slice(1);
 
         var chain = Promise.resolve();
+        if (toRemove.length > 0) removed = true;
         toRemove.forEach(function(tab) {
             chain = chain.then(function() {
                 return chrome.tabs.remove(tab.id);
-            }).catch(function() {});
+            }).catch(function(e) {
+                var keep = newTabs[0];
+                if (keep && keep.id !== tab.id) {
+                    return chrome.tabs.remove(keep.id).catch(function(e2) {
+                        console.error('[dedupe] fallback failed', keep.id, e2);
+                    });
+                }
+            });
         });
         return chain;
+    }).then(function() {
+        return moveNewTabFirst(windowId);
+    }).then(function() {
+        if (removed) return focusNormalTab(windowId);
     }).catch(function(e) { console.error('[dedupe] failed', e); });
 }
 
@@ -139,6 +152,30 @@ function enqueue(windowId, task) {
         .then(task)
         .catch(function(e) { console.error('[queue] task failed', e); });
     return queues[windowId];
+}
+
+function moveNewTabFirst(windowId) {
+    return chrome.tabs.query({ windowId: windowId, pinned: true }).then(function(tabs) {
+        var nt = tabs.filter(isNewTab)[0];
+        if (nt && nt.index !== 0) {
+            return chrome.tabs.move(nt.id, { index: 0 });
+        }
+    });
+}
+
+function focusNormalTab(windowId) {
+    return new Promise(function(r) { setTimeout(r, 150); }).then(function() {
+        return chrome.tabs.query({ windowId: windowId });
+    }).then(function(tabs) {
+        var cur = tabs.filter(function(t) { return t.active; })[0];
+        if (!cur || !cur.pinned || !isNewTab(cur)) return;
+
+        var normal = tabs.filter(function(t) { return !t.pinned; });
+        if (!normal.length) return;
+
+        normal.sort(function(a, b) { return (b.lastAccessed || 0) - (a.lastAccessed || 0); });
+        return chrome.tabs.update(normal[0].id, { active: true });
+    }).catch(function() {});
 }
 
 function replaceExtensionPinned(windowId) {
