@@ -3,34 +3,21 @@
 // Don't Close Last Tab - Chrome/Edge Extension
 // Copyright 2boom, 2026
 
-var NEW_TAB_URLS = new Set([
-    'chrome://newtab/',
-    'chrome://newtab',
-    'edge://newtab/',
-    'edge://newtab',
-    'about:newtab'
-]);
+var NEW_TAB_RE = /^(about:newtab|[a-z-]+:\/\/(newtab|new-tab-page|startpage))/;
 
 var queues = {};
 var timers = {};
 
 var collapsedGroups = new Set();
-
 var collapsedGroupsReady = false;
-
 var loadingCallbacks = null;
 
 function isNewTab(tab) {
     var url = tab.url || tab.pendingUrl || '';
-    return NEW_TAB_URLS.has(url) || /^[a-z-]+:\/\/(newtab|new-tab-page|startpage)/.test(url);
+    return NEW_TAB_RE.test(url);
 }
 
 function initCollapsedGroups(callback) {
-    if (typeof chrome.tabGroups === 'undefined' || !chrome.tabGroups.query) {
-        if (callback) callback();
-        return;
-    }
-
     chrome.tabGroups.query({}, function(groups) {
         if (chrome.runtime.lastError) {
             if (callback) callback();
@@ -52,11 +39,6 @@ function initCollapsedGroups(callback) {
 }
 
 function loadCollapsedGroups(callback) {
-    if (typeof chrome.storage === 'undefined' || !chrome.storage.session) {
-        if (callback) callback();
-        return;
-    }
-
     chrome.storage.session.get(['collapsedGroups'], function(result) {
         if (chrome.runtime.lastError) {
             if (callback) callback();
@@ -94,24 +76,23 @@ function ensureCollapsedGroupsReady(callback, forceLive) {
 }
 
 function saveCollapsedGroups(callback) {
-    if (typeof chrome.storage === 'undefined' || !chrome.storage.session) {
-        if (callback) callback();
-        return;
-    }
-
-    var groupsArray = Array.from(collapsedGroups);
-    chrome.storage.session.set({ collapsedGroups: groupsArray }, function() {
-        if (chrome.runtime.lastError) {
-            // Silent fail
-        }
+    chrome.storage.session.set({ collapsedGroups: Array.from(collapsedGroups) }, function() {
+        void chrome.runtime.lastError; // read it so Chrome doesn't log an "unchecked" warning
         if (callback) callback();
     });
 }
 
+function enqueue(windowId, task) {
+    queues[windowId] = (queues[windowId] || Promise.resolve())
+        .then(task)
+        .catch(function(e) { console.error('[queue] task failed', e); });
+    return queues[windowId];
+}
+
 function deduplicatePinnedTabs(windowId) {
     var removed = false;
-    return chrome.windows.get(windowId, { populate: true }).then(function(window) {
-        var pinnedTabs = window.tabs.filter(function(tab) {
+    return chrome.windows.get(windowId, { populate: true }).then(function(win) {
+        var pinnedTabs = win.tabs.filter(function(tab) {
             return tab.pinned;
         });
 
@@ -120,9 +101,6 @@ function deduplicatePinnedTabs(windowId) {
         }
 
         var newTabs = pinnedTabs.filter(isNewTab);
-
-        // Keep one newtab placeholder, remove only duplicate newtabs.
-        // Pinned user tabs are never touched.
         var toRemove = newTabs.slice(1);
 
         var chain = Promise.resolve();
@@ -147,11 +125,12 @@ function deduplicatePinnedTabs(windowId) {
     }).catch(function(e) { console.error('[dedupe] failed', e); });
 }
 
-function enqueue(windowId, task) {
-    queues[windowId] = (queues[windowId] || Promise.resolve())
-        .then(task)
-        .catch(function(e) { console.error('[queue] task failed', e); });
-    return queues[windowId];
+function dedupeNowAndLater(windowId) {
+    return deduplicatePinnedTabs(windowId).then(function() {
+        setTimeout(function() {
+            enqueue(windowId, function() { return deduplicatePinnedTabs(windowId); });
+        }, 500);
+    });
 }
 
 function moveNewTabFirst(windowId) {
@@ -179,10 +158,10 @@ function focusNormalTab(windowId) {
 }
 
 function replaceExtensionPinned(windowId) {
-    return chrome.windows.get(windowId, { populate: true }).then(function(window) {
-        if (window.type === 'popup' || window.type === 'panel') return;
+    return chrome.windows.get(windowId, { populate: true }).then(function(win) {
+        if (win.type === 'popup' || win.type === 'panel') return;
 
-        var stale = window.tabs.filter(function(t) {
+        var stale = win.tabs.filter(function(t) {
             var url = t.url || t.pendingUrl || '';
             return t.pinned && url.indexOf('chrome-extension://') === 0;
         });
@@ -222,27 +201,22 @@ function ensureNewTab(windowId) {
 }
 
 function doEnsureNewTab(windowId) {
-    return chrome.windows.get(windowId, { populate: true }).then(function(window) {
-        if (window.type === 'popup' || window.type === 'panel') {
+    return chrome.windows.get(windowId, { populate: true }).then(function(win) {
+        if (win.type === 'popup' || win.type === 'panel') {
             return;
         }
 
-        var normalTabs = window.tabs.filter(function(tab) {
+        var normalTabs = win.tabs.filter(function(tab) {
             return !tab.pinned && !collapsedGroups.has(tab.groupId);
         });
 
-        var pinnedTabExists = window.tabs.some(function(tab) {
+        var pinnedTabExists = win.tabs.some(function(tab) {
             return tab.pinned;
         });
 
-        var hasCollapsedGroupInWindow = window.tabs.some(function(tab) {
+        var hasCollapsedGroupInWindow = win.tabs.some(function(tab) {
             return collapsedGroups.has(tab.groupId);
         });
-
-        var newTabUrl = location.protocol === 'chrome-extension:' &&
-                        navigator.userAgent.includes('Edg/')
-            ? 'edge://newtab/'
-            : 'chrome://newtab/';
 
         if (normalTabs.length === 1 && !pinnedTabExists && !hasCollapsedGroupInWindow) {
             return createWithRetry({
@@ -250,11 +224,7 @@ function doEnsureNewTab(windowId) {
                 pinned: true,
                 active: false
             }, 3).then(function() {
-                return deduplicatePinnedTabs(windowId);
-            }).then(function() {
-                setTimeout(function() {
-                    enqueue(windowId, function() { return deduplicatePinnedTabs(windowId); });
-                }, 500);
+                return dedupeNowAndLater(windowId);
             });
         }
 
@@ -264,13 +234,15 @@ function doEnsureNewTab(windowId) {
                 pinned: false,
                 active: true
             }, 3).then(function() {
-                return deduplicatePinnedTabs(windowId);
-            }).then(function() {
-                setTimeout(function() {
-                    enqueue(windowId, function() { return deduplicatePinnedTabs(windowId); });
-                }, 500);
+                return dedupeNowAndLater(windowId);
             });
         }
+    });
+}
+
+function checkWindow(windowId) {
+    ensureCollapsedGroupsReady(function() {
+        ensureNewTab(windowId);
     });
 }
 
@@ -305,27 +277,30 @@ chrome.runtime.onInstalled.addListener(function() {
     }, 1000);
 });
 
-chrome.windows.onCreated.addListener(function(window) {
-    enqueue(window.id, function() { return deduplicatePinnedTabs(window.id); });
-    ensureCollapsedGroupsReady(function() {
-        ensureNewTab(window.id);
+// onRestored isn't available in every Chrome/Edge build, so the guard is required.
+if (chrome.sessions && chrome.sessions.onRestored) {
+    chrome.sessions.onRestored.addListener(function() {
+        checkAllWindows(true);
     });
+}
+
+chrome.windows.onCreated.addListener(function(win) {
+    enqueue(win.id, function() { return deduplicatePinnedTabs(win.id); });
+    checkWindow(win.id);
+});
+
+chrome.windows.onRemoved.addListener(function(windowId) {
+    delete queues[windowId];
+    clearTimeout(timers[windowId]);
+    delete timers[windowId];
 });
 
 chrome.tabs.onRemoved.addListener(function(tabId, removeInfo) {
     if (removeInfo.isWindowClosing) {
         return;
     }
-    ensureCollapsedGroupsReady(function() {
-        ensureNewTab(removeInfo.windowId);
-    });
+    checkWindow(removeInfo.windowId);
 });
-
-function checkWindow(windowId) {
-    ensureCollapsedGroupsReady(function() {
-        ensureNewTab(windowId);
-    });
-}
 
 chrome.tabs.onDetached.addListener(function(tabId, detachInfo) {
     checkWindow(detachInfo.oldWindowId);
@@ -336,24 +311,16 @@ chrome.tabs.onAttached.addListener(function(tabId, attachInfo) {
 });
 
 chrome.tabs.onUpdated.addListener(function(tabId, changeInfo, tab) {
-    if (!tab.pinned) return;
-    if (!changeInfo.url && changeInfo.status !== 'complete') return;
-    var url = tab.url || tab.pendingUrl || '';
-    if (url.indexOf('chrome-extension://') !== 0) return;
-    enqueue(tab.windowId, function() { return replaceExtensionPinned(tab.windowId); });
-});
-
-
-chrome.tabs.onUpdated.addListener(function(tabId, changeInfo, tab) {
+    // Order matters: replace stale extension pinned tab first, dedupe after.
+    if (tab.pinned && (changeInfo.url || changeInfo.status === 'complete')) {
+        var url = tab.url || tab.pendingUrl || '';
+        if (url.indexOf('chrome-extension://') === 0) {
+            enqueue(tab.windowId, function() { return replaceExtensionPinned(tab.windowId); });
+        }
+    }
     if (changeInfo.pinned === true) {
         enqueue(tab.windowId, function() { return deduplicatePinnedTabs(tab.windowId); });
     }
-});
-
-chrome.windows.onRemoved.addListener(function(windowId) {
-    delete queues[windowId];
-    clearTimeout(timers[windowId]);
-    delete timers[windowId];
 });
 
 chrome.tabGroups.onCreated.addListener(function(group) {
@@ -382,9 +349,3 @@ chrome.tabGroups.onRemoved.addListener(function(group) {
         saveCollapsedGroups();
     });
 });
-
-if (chrome.sessions && chrome.sessions.onRestored) {
-chrome.sessions.onRestored.addListener(function() {
-    checkAllWindows(true);
-});
-}
