@@ -161,14 +161,20 @@ function replaceExtensionPinned(windowId) {
     return chrome.windows.get(windowId, { populate: true }).then(function(win) {
         if (win.type === 'popup' || win.type === 'panel') return;
 
-        var stale = win.tabs.filter(function(t) {
+        function isStale(t) {
             var url = t.url || t.pendingUrl || '';
             return t.pinned && url.indexOf('chrome-extension://') === 0;
+        }
+
+        var stale = win.tabs.filter(isStale);
+        var hasOtherPinned = win.tabs.some(function(t) {
+            return t.pinned && !isStale(t);
         });
 
         var chain = Promise.resolve();
         stale.forEach(function(t) {
             chain = chain.then(function() {
+                if (hasOtherPinned) return;
                 return createWithRetry({
                     windowId: windowId,
                     pinned: true,
