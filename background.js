@@ -129,7 +129,7 @@ function dedupeNowAndLater(windowId) {
     return deduplicatePinnedTabs(windowId).then(function() {
         setTimeout(function() {
             enqueue(windowId, function() { return deduplicatePinnedTabs(windowId); });
-        }, 500);
+        }, 250);
     });
 }
 
@@ -193,11 +193,14 @@ function createWithRetry(opts, tries) {
     });
 }
 
-function ensureNewTab(windowId) {
+var DEBOUNCE_DEFAULT = 300;
+var DEBOUNCE_FAST = 100;
+
+function ensureNewTab(windowId, delay) {
     clearTimeout(timers[windowId]);
     timers[windowId] = setTimeout(function() {
         enqueue(windowId, function() { return doEnsureNewTab(windowId); });
-    }, 300);
+    }, delay || DEBOUNCE_DEFAULT);
 }
 
 function doEnsureNewTab(windowId) {
@@ -240,9 +243,9 @@ function doEnsureNewTab(windowId) {
     });
 }
 
-function checkWindow(windowId) {
+function checkWindow(windowId, delay) {
     ensureCollapsedGroupsReady(function() {
-        ensureNewTab(windowId);
+        ensureNewTab(windowId, delay);
     });
 }
 
@@ -267,14 +270,14 @@ chrome.storage.session.get(['startupDone']).then(function(r) {
     return chrome.storage.session.set({ startupDone: true }).then(function() {
         setTimeout(function() {
             checkAllWindows(true);
-        }, 2000);
+        }, 1000);
     });
 });
 
 chrome.runtime.onInstalled.addListener(function() {
     setTimeout(function() {
         checkAllWindows(true);
-    }, 1000);
+    }, 500);
 });
 
 // onRestored isn't available in every Chrome/Edge build, so the guard is required.
@@ -299,7 +302,7 @@ chrome.tabs.onRemoved.addListener(function(tabId, removeInfo) {
     if (removeInfo.isWindowClosing) {
         return;
     }
-    checkWindow(removeInfo.windowId);
+    checkWindow(removeInfo.windowId, DEBOUNCE_FAST);
 });
 
 chrome.tabs.onDetached.addListener(function(tabId, detachInfo) {
